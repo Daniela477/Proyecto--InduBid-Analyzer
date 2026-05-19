@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>InduBid Analyzer</title>
+<meta name="theme-color" content="#07080d">
+<meta name="description" content="Sistema de Inteligencia de Subastas Industriales Colombia">
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+/* ── MAPA ── */
+.mapa-card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:1.5rem; margin-bottom:1.5rem; }
+.mapa-wrap { position:relative; width:100%; max-width:400px; margin:0 auto; }
+.mapa-wrap svg { width:100%; height:auto; }
+.ciudad-punto { cursor:pointer; transition:all 0.2s; }
+.ciudad-punto circle { transition:r 0.2s, opacity 0.2s; }
+.ciudad-punto:hover circle { r:10; }
+.ciudad-tooltip {
+  position:absolute; background:rgba(13,15,24,0.95); border:1px solid var(--border);
+  border-radius:8px; padding:0.5rem 0.75rem; font-family:'Space Mono',monospace;
+  font-size:0.65rem; color:var(--text); pointer-events:none; white-space:nowrap;
+  opacity:0; transition:opacity 0.2s; z-index:10;
+}
+.ciudad-tooltip.visible { opacity:1; }
+
+/* ── SCATTER ── */
+.scatter-card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:1.5rem; margin-bottom:1.5rem; }
+
+/* ── NOTIF BANNER ── */
+.notif-banner {
+  display:none; align-items:center; gap:0.75rem;
+  background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.3);
+  border-radius:10px; padding:0.75rem 1.25rem; margin-bottom:1rem;
+  font-family:'Space Mono',monospace; font-size:0.7rem; color:var(--accent3);
+}
+.notif-banner.visible { display:flex; }
+.notif-banner button {
+  margin-left:auto; background:var(--accent3); color:#07080d;
+  border:none; border-radius:6px; padding:0.3rem 0.75rem;
+  font-size:0.65rem; font-weight:700; cursor:pointer;
+}
+
+/* ── WS STATUS ── */
+.ws-dot { width:7px; height:7px; border-radius:50%; background:#ef4444; margin-left:0.5rem; display:inline-block; }
+.ws-dot.connected { background:#10b981; box-shadow:0 0 6px #10b981; }
+
+/* ── FILTRO FECHA ── */
+.filtro-fecha { display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap; }
+.filtro-fecha input[type="date"] {
+  padding:0.5rem 0.85rem; border-radius:8px; border:1px solid var(--border);
+  background:var(--bg3); color:var(--text); font-family:'Space Mono',monospace;
+  font-size:0.72rem; outline:none; transition:border-color 0.2s;
+}
+.filtro-fecha input[type="date"]:focus { border-color:var(--accent); }
+
+
+/* ── EMAIL MODAL ── */
+.modal-overlay {
+  display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7);
+  z-index:200; align-items:center; justify-content:center;
+}
+.modal-overlay.visible { display:flex; }
+.modal {
+  background:var(--card); border:1px solid var(--border); border-radius:16px;
+  padding:2rem; width:420px; max-width:90vw;
+}
+.modal h3 { font-size:1rem; font-weight:800; margin-bottom:1rem; }
+.modal input {
+  width:100%; padding:0.6rem 1rem; border-radius:8px; border:1px solid var(--border);
+  background:var(--bg3); color:var(--text); font-family:'Space Mono',monospace;
+  font-size:0.75rem; outline:none; margin-bottom:1rem; box-sizing:border-box;
+}
+.modal input:focus { border-color:var(--accent); }
+.modal-btns { display:flex; gap:0.75rem; justify-content:flex-end; }
+.modal-btns button {
+  padding:0.5rem 1.25rem; border-radius:8px; font-family:'Syne',monospace;
+  font-size:0.8rem; font-weight:700; cursor:pointer; border:none;
+}
+.btn-cancel { background:var(--bg3); color:var(--muted); }
+.btn-confirm { background:var(--accent); color:#07080d; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">
+    <div class="logo-icon">🏭</div>
+    <div>
+      <h1>InduBid Analyzer</h1>
+      <span>Sistema de Inteligencia de Subastas</span>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="status-dot"></div>
+    <span class="status-text" id="statusText">MongoDB conectado</span>
+    <span class="ws-dot" id="wsDot" title="WebSocket"></span>
+    <button class="icon-btn" onclick="toggleTema()" title="Cambiar tema">🌙</button>
+  </div>
+</header>
+
+<!-- Modal email -->
+<div class="modal-overlay" id="modalEmail">
+  <div class="modal">
+    <h3>📧 Configurar alertas por email</h3>
+    <p style="font-size:0.75rem;color:var(--muted);margin-bottom:1rem">Recibirás un email cuando aparezcan lotes con alerta de precio.</p>
+    <input type="email" id="emailInput" placeholder="tu@email.com">
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="cerrarModal()">Cancelar</button>
+      <button class="btn-confirm" onclick="guardarEmail()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<main>
+  <!-- Banner notificaciones -->
+  <div class="notif-banner" id="notifBanner">
+    🔔 Activa las notificaciones para recibir alertas de nuevos lotes
+    <button onclick="pedirNotificaciones()">Activar</button>
+  </div>
+
+  <div class="hero">
+    <div>
+      <div class="hero-title">Mercado de <span>Subastas</span><br>Industriales Colombia</div>
+      <div class="hero-sub">4 plataformas monitoreadas en tiempo real</div>
+    </div>
+    <div class="hero-actions">
+      <button class="auto-badge" id="btnAuto" onclick="toggleAuto()">⏱ Auto-scraping: OFF</button>
+      <button class="btn-export" onclick="exportarCSV()">📥 Exportar CSV</button>
+      <button class="btn-export" onclick="exportarExcel()" style="color:var(--accent);border-color:var(--accent)">📊 Exportar Excel</button>
+      <button class="btn-export" onclick="abrirModal()" style="color:#a78bfa;border-color:#a78bfa">📧 Email Alertas</button>
+      <button class="btn-scrape" id="btnScrape" onclick="ejecutarScraping()">⚡ Scrapear Ahora</button>
+    </div>
+  </div>
+
+  <div class="terminal" id="terminal"></div>
+
+  <div class="stats-grid">
+    <div class="stat-card yellow">
+      <div class="stat-label">Total de Lotes</div>
+      <div class="stat-value yellow" id="statTotal">—</div>
+      <div class="stat-sub">en todas las plataformas</div>
+    </div>
+    <div class="stat-card blue">
+      <div class="stat-label">Precio Promedio</div>
+      <div class="stat-value blue" id="statPromedio" style="font-size:1.2rem;padding-top:0.4rem">—</div>
+      <div class="stat-sub">COP promedio</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-label">Lotes con Alerta</div>
+      <div class="stat-value green" id="statAlertas">—</div>
+      <div class="stat-sub">bajo precio base</div>
+    </div>
+    <div class="stat-card red">
+      <div class="stat-label">Último Scraping</div>
+      <div class="stat-value red" id="statUltimo" style="font-size:1rem;padding-top:0.5rem">—</div>
+      <div class="stat-sub">hora de actualización</div>
+    </div>
+  </div>
+
+  <div class="charts-row">
+    <div class="chart-card">
+      <div class="chart-title">Lotes por Plataforma</div>
+      <canvas id="chartPlataformas"></canvas>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Distribución por Ciudad</div>
+      <canvas id="chartCiudades"></canvas>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Precio Promedio por Plataforma (M COP)</div>
+      <canvas id="chartPrecios"></canvas>
+    </div>
+  </div>
+
+  <!-- Mapa + Scatter en fila -->
+  <div style="display:grid;grid-template-columns:1fr 1.5fr;gap:1.25rem;margin-bottom:1.5rem;">
+    <div class="mapa-card">
+      <div class="chart-title">🗺️ Mapa de Lotes por Ciudad</div>
+      <div class="mapa-wrap" id="mapaWrap">
+        <div class="ciudad-tooltip" id="mapaTooltip"></div>
+        <svg viewBox="0 0 300 420" xmlns="http://www.w3.org/2000/svg" id="mapaSvg">
+          <!-- Silueta simplificada de Colombia -->
+          <path d="M80,20 L120,15 L160,25 L185,40 L200,55 L210,80 L205,100 L220,115 L230,130 L225,150 L235,170 L240,195 L230,215 L220,235 L210,255 L195,270 L180,285 L165,300 L155,320 L145,340 L135,355 L125,365 L115,355 L105,340 L95,320 L85,305 L75,285 L65,265 L60,245 L55,225 L50,205 L45,185 L48,165 L55,145 L50,125 L45,105 L50,85 L60,65 L70,45 Z"
+            fill="#0d0f18" stroke="#1e2333" stroke-width="1.5"/>
+          <!-- Península de La Guajira -->
+          <path d="M160,25 L175,18 L185,25 L185,40 L160,25 Z" fill="#0d0f18" stroke="#1e2333" stroke-width="1"/>
+          <!-- Puntos de ciudades (posiciones aproximadas) -->
+          <g id="puntosMapа"></g>
+        </svg>
+      </div>
+    </div>
+
+    <div class="scatter-card">
+      <div class="chart-title">📊 Precio Base vs Precio Mercado (dispersión)</div>
+      <canvas id="chartScatter" style="max-height:280px;"></canvas>
+    </div>
+  </div>
+
+  <div class="historico-card">
+    <div class="chart-title">📈 Histórico de Lotes Scrapeados</div>
+    <canvas id="chartHistorico"></canvas>
+  </div>
+
+  <div class="alertas-section">
+    <div class="section-header">
+      <div class="section-title">🔔 Alertas de Precio <span class="badge" id="badgeAlertas">0</span></div>
+    </div>
+    <div class="alertas-grid" id="alertasGrid">
+      <div class="empty-state" style="grid-column:1/-1">Sin alertas — ejecuta el scraper primero</div>
+    </div>
+  </div>
+
+  <div class="section-header">
+    <div class="section-title">📋 Todos los Lotes</div>
+  </div>
+
+  <div class="filtros-bar">
+    <button class="filtro-btn active" onclick="filtrar('todos',this)">Todos</button>
+    <button class="filtro-btn" onclick="filtrar('Subastas y Comercio',this)">S. y Comercio</button>
+    <button class="filtro-btn" onclick="filtrar('Superbid',this)">Superbid</button>
+    <button class="filtro-btn" onclick="filtrar('Subastar.co',this)">Subastar.co</button>
+    <button class="filtro-btn" onclick="filtrar('Activos Colombia',this)">Activos Col.</button>
+    <input class="search-input" type="text" placeholder="Buscar lote..." oninput="buscar(this.value)">
+  </div>
+
+  <div class="filtros-avanzados">
+    <div class="filtro-grupo">
+      <label>Categoría</label>
+      <select onchange="filtrarCategoria(this.value)">
+        <option value="">Todas</option>
+        <option value="vehiculos">Vehículos</option>
+        <option value="maquinaria">Maquinaria</option>
+        <option value="chatarra">Chatarra</option>
+        <option value="mobiliario">Mobiliario</option>
+        <option value="ganado">Ganado</option>
+        <option value="inmuebles">Inmuebles</option>
+      </select>
+    </div>
+    <div class="filtro-grupo">
+      <label>Precio mínimo (COP)</label>
+      <input type="number" placeholder="0" id="precioMin" oninput="filtrarPrecios()">
+    </div>
+    <div class="filtro-grupo">
+      <label>Precio máximo (COP)</label>
+      <input type="number" placeholder="Sin límite" id="precioMax" oninput="filtrarPrecios()">
+    </div>
+    <div class="filtro-grupo">
+      <label>Solo con alerta</label>
+      <select onchange="filtrarAlerta(this.value)">
+        <option value="">Todos</option>
+        <option value="si">Solo alertas</option>
+        <option value="no">Sin alerta</option>
+      </select>
+    </div>
+    <div class="filtro-grupo">
+      <label>Fecha desde</label>
+      <input type="date" id="fechaDesde" onchange="filtrarFechas()">
+    </div>
+    <div class="filtro-grupo">
+      <label>Fecha hasta</label>
+      <input type="date" id="fechaHasta" onchange="filtrarFechas()">
+    </div>
+  </div>
+
+  <div class="tabla-container">
+    <table>
+      <thead>
+        <tr>
+          <th onclick="ordenar('titulo')">Título ↕</th>
+          <th onclick="ordenar('plataforma')">Plataforma ↕</th>
+          <th onclick="ordenar('precio_base')">Precio Base ↕</th>
+          <th onclick="ordenar('ciudad')">Ciudad ↕</th>
+          <th onclick="ordenar('categoria')">Categoría ↕</th>
+          <th>Fecha Cierre</th>
+          <th>Estado</th>
+          <th>Ver</th>
+        </tr>
+      </thead>
+      <tbody id="tablaBody">
+        <tr><td colspan="8"><div class="empty-state">⚡ Presiona Scrapear Ahora para cargar datos reales</div></td></tr>
+      </tbody>
+    </table>
+    <div class="paginacion" id="paginacion"></div>
+  </div>
+</main>
+
+<script>
+const API_URL = 'http://localhost:8000';
+let todosLotes = [];
+let filtroActivo = 'todos';
+let busquedaActiva = '';
+let categoriaActiva = '';
+let alertaActiva = '';
+let precioMin = 0;
+let precioMax = Infinity;
+let fechaDesde = null;
+let fechaHasta = null;
+let ordenActivo = '';
+let ordenAsc = true;
+let paginaActual = 1;
+const POR_PAGINA = 20;
+let charts = {};
+let autoInterval = null;
+let historico = [];
+let wsInterval = null;
+let emailAlerta = localStorage.getItem('emailAlerta') || '';
+let alertasAnteriores = 0;
+
+const COLORES = {
+  'Subastas y Comercio':'#f0c040','Superbid':'#3b82f6',
+  'Subastar.co':'#10b981','Activos Colombia':'#ef4444'
+};
+const BADGE_CLASS = {
+  'Subastas y Comercio':'plat-syc','Superbid':'plat-superbid',
+  'Subastar.co':'plat-subastar','Activos Colombia':'plat-activos'
+};
+
+// Coordenadas aproximadas en el SVG para ciudades colombianas
+const CIUDADES_SVG = {
+  'Bogotá':      {x:130, y:230},
+  'Medellín':    {x:100, y:185},
+  'Cali':        {x:90,  y:255},
+  'Barranquilla':{x:120, y:55},
+  'Bucaramanga': {x:145, y:160},
+  'Cartagena':   {x:95,  y:48},
+  'Pereira':     {x:100, y:220},
+  'Manizales':   {x:108, y:210},
+  'Cúcuta':      {x:165, y:148},
+  'Santa Marta': {x:135, y:45},
+  'Guarne':      {x:105, y:188},
+  'Mosquera':    {x:128, y:234},
+  'Tenjo':       {x:125, y:226},
+  'Villavicencio':{x:155, y:240},
+  'Sahagún':     {x:115, y:95},
+  'Montería':    {x:100, y:100},
+  'Colombia':    {x:130, y:200},
+};
+
+// ── LOGS ──
+function log(msg, tipo='line') {
+  const t = document.getElementById('terminal');
+  t.classList.add('visible');
+  const d = document.createElement('div');
+  d.className = `log-${tipo}`;
+  d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  t.appendChild(d);
+  t.scrollTop = t.scrollHeight;
+}
+
+function formatCOP(n) {
+  if (!n || isNaN(n)) return '—';
+  return '$' + Number(n).toLocaleString('es-CO');
+}
+
+// ── TEMA ──
+function toggleTema() {
+  const html = document.documentElement;
+  const isDark = html.getAttribute('data-theme') === 'dark';
+  html.setAttribute('data-theme', isDark ? 'light' : 'dark');
+  document.querySelector('.icon-btn').textContent = isDark ? '☀️' : '🌙';
+  if(charts['chartHistorico']) actualizarHistorico();
+}
+
+// ── AUTO SCRAPING ──
+function toggleAuto() {
+  const btn = document.getElementById('btnAuto');
+  if (autoInterval) {
+    clearInterval(autoInterval);
+    autoInterval = null;
+    btn.classList.remove('active');
+    btn.textContent = '⏱ Auto-scraping: OFF';
+    log('Auto-scraping desactivado', 'warn');
+  } else {
+    autoInterval = setInterval(() => ejecutarScraping(), 30 * 60 * 1000);
+    btn.classList.add('active');
+    btn.textContent = '⏱ Auto-scraping: 30min';
+    log('Auto-scraping activado — cada 30 minutos', 'ok');
+  }
+}
+
+// ── WEBSOCKET SIMULADO ──
+function iniciarWS() {
+  const dot = document.getElementById('wsDot');
+  dot.classList.add('connected');
+  log('WebSocket conectado — actualizaciones en vivo activas', 'ok');
+  // Poll cada 60s para simular WS (sin servidor WS real)
+  let _ultimoTotal = 0;
+  wsInterval = setInterval(async () => {
+    try {
+      const res = await fetch(`${API_URL}/lotes?limit=1`);
+      if(res.ok) {
+        dot.classList.add('connected');
+        const data = await res.json();
+        const nuevoTotal = Array.isArray(data) ? data.length : 0;
+        if(nuevoTotal !== _ultimoTotal) {
+          _ultimoTotal = nuevoTotal;
+          await cargarDatos();
+        }
+      }
+    } catch {
+        dot.classList.remove('connected');
+    }
+  }, 60000);
+}
+
+// ── NOTIFICACIONES ──
+function verificarNotificaciones() {
+  if('Notification' in window && Notification.permission === 'default') {
+    document.getElementById('notifBanner').classList.add('visible');
+  }
+}
+
+async function pedirNotificaciones() {
+  const perm = await Notification.requestPermission();
+  document.getElementById('notifBanner').classList.remove('visible');
+  if(perm === 'granted') {
+    log('Notificaciones activadas ✓', 'ok');
+    const _icon = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏭</text></svg>";
+    new Notification('InduBid Analyzer', {
+      body: 'Notificaciones activadas. Te avisaremos cuando haya nuevas alertas.',
+      icon: _icon
+    });
+  }
+}
+
+function enviarNotificacion(titulo, body) {
+  if('Notification' in window && Notification.permission === 'granted') {
+    const _icon = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏭</text></svg>";
+    new Notification(titulo, { body, icon: _icon });
+  }
+}
+
+
+// ── EMAIL MODAL ──
+function abrirModal() {
+  document.getElementById('emailInput').value = emailAlerta;
+  document.getElementById('modalEmail').classList.add('visible');
+}
+function cerrarModal() {
+  document.getElementById('modalEmail').classList.remove('visible');
+}
+async function guardarEmail() {
+  const email = document.getElementById('emailInput').value.trim();
+  if (!email || !email.includes('@')) { alert('Ingresa un email válido'); return; }
+  const btnConfirm = document.querySelector('.btn-confirm');
+  if (btnConfirm) { btnConfirm.disabled = true; btnConfirm.textContent = 'Guardando...'; }
+  try {
+    const r = await fetch('/suscriptores', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email })
+    });
+    // Verificar que la respuesta es JSON
+    const contentType = r.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      const texto = await r.text();
+      log(`❌ El servidor no respondió correctamente (status ${r.status}). ¿Está corriendo en localhost:8000?`, 'error');
+      return;
+    }
+    const data = await r.json();
+    if (data.ok) {
+      emailAlerta = email;
+      localStorage.setItem('emailAlerta', email);
+      log(`✅ ${email} suscrito correctamente — recibirás alertas por correo tras cada scraping`, 'ok');
+      cerrarModal();
+    } else {
+      log(`❌ Error al suscribir: ${data.mensaje || data.detail || JSON.stringify(data)}`, 'error');
+    }
+  } catch(e) {
+    log(`❌ Error de conexión: ${e.message}. Verifica que el servidor esté corriendo en localhost:8000`, 'error');
+  } finally {
+    if (btnConfirm) { btnConfirm.disabled = false; btnConfirm.textContent = 'Guardar'; }
+  }
+}
+
+// ── SCRAPING ──
+async function ejecutarScraping() {
+  const btn = document.getElementById('btnScrape');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Scrapeando...';
+  document.getElementById('statusText').textContent = 'Ejecutando scrapers...';
+  log('Iniciando scraping de 4 plataformas...', 'info');
+
+  try {
+    const res = await fetch(`${API_URL}/scrape`, { method:'POST' });
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    log(`✔ Subastas y Comercio → ${data.por_plataforma?.['Subastas y Comercio']||0} lotes`, 'ok');
+    log(`✔ Superbid → ${data.por_plataforma?.['Superbid']||0} lotes`, 'ok');
+    log(`✔ Subastar.co → ${data.por_plataforma?.['Subastar.co']||0} lotes`, 'ok');
+    log(`✔ Activos Colombia → ${data.por_plataforma?.['Activos Colombia']||0} lotes`, 'ok');
+    log(`💾 Total en MongoDB: ${data.total_en_db || data.total || '—'}`, 'warn');
+    await cargarDatos();
+  } catch(e) {
+    log('⚠ Error con la API. Verifica que uvicorn esté corriendo.', 'err');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '⚡ Scrapear Ahora';
+    document.getElementById('statusText').textContent = 'MongoDB conectado';
+  }
+}
+
+// ── DATOS ──
+async function cargarDatos() {
+  try {
+    const res = await fetch(`${API_URL}/lotes?limit=500`);
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    const lotesPrev = todosLotes.length;
+    todosLotes = (Array.isArray(data) ? data : data.lotes || []).map(l => ({
+      ...l,
+      titulo: l.nombre || l.titulo || '—',
+      precio_base: l.precio_numerico || l.precio_base || 0,
+    }));
+
+    historico.push({ hora: new Date().toLocaleTimeString(), total: todosLotes.length });
+    if (historico.length > 50) historico.shift();
+
+    document.getElementById('statUltimo').textContent = new Date().toLocaleTimeString();
+
+    // Notificación si hay nuevas alertas
+    const alertasActuales = todosLotes.filter(l=>l.alerta).length;
+    if(alertasActuales > alertasAnteriores && alertasAnteriores > 0) {
+      enviarNotificacion('🔔 InduBid Analyzer', `${alertasActuales - alertasAnteriores} nuevas alertas de precio detectadas`);
+    }
+    alertasAnteriores = alertasActuales;
+
+    actualizarUI();
+    log(`Dashboard actualizado — ${todosLotes.length} lotes`, 'ok');
+  } catch {
+    console.log('No hay datos aún');
+  }
+}
+
+function actualizarUI() {
+  actualizarStats();
+  actualizarCharts();
+  actualizarHistorico();
+  actualizarMapa();
+  actualizarScatter();
+  actualizarAlertas();
+  paginaActual = 1;
+  renderTabla();
+}
+
+function actualizarStats() {
+  const precios = todosLotes.map(l=>l.precio_base).filter(Boolean);
+  const prom = precios.length ? precios.reduce((a,b)=>a+b,0)/precios.length : 0;
+  const alertas = todosLotes.filter(l=>l.alerta).length;
+  document.getElementById('statTotal').textContent = todosLotes.length;
+  document.getElementById('statPromedio').textContent = formatCOP(Math.floor(prom));
+  document.getElementById('statAlertas').textContent = alertas;
+  document.getElementById('badgeAlertas').textContent = alertas;
+}
+
+function actualizarCharts() {
+  const byPlat = {};
+  todosLotes.forEach(l=>{ byPlat[l.plataforma]=(byPlat[l.plataforma]||0)+1; });
+  const byCity = {};
+  todosLotes.forEach(l=>{ if(l.ciudad) byCity[l.ciudad]=(byCity[l.ciudad]||0)+1; });
+  const topCities = Object.entries(byCity).sort((a,b)=>b[1]-a[1]).slice(0,6);
+  const byPlatPrice = {};
+  todosLotes.forEach(l=>{
+    if(!byPlatPrice[l.plataforma]) byPlatPrice[l.plataforma]=[];
+    if(l.precio_base) byPlatPrice[l.plataforma].push(l.precio_base);
+  });
+
+  const globalOpts = { responsive:true, maintainAspectRatio:true, animation:{duration:600}, plugins:{legend:{labels:{color:'#6b7280'}}} };
+
+  const defs = [
+    { id:'chartPlataformas', type:'doughnut', data:{
+        labels:Object.keys(byPlat),
+        datasets:[{data:Object.values(byPlat), backgroundColor:Object.keys(byPlat).map(p=>COLORES[p]||'#888'), borderWidth:0}]
+      }, options:{plugins:{legend:{labels:{color:'#6b7280',font:{size:10}}}}}
+    },
+    { id:'chartCiudades', type:'bar', data:{
+        labels:topCities.map(c=>c[0]),
+        datasets:[{data:topCities.map(c=>c[1]), backgroundColor:'#3b82f6', borderRadius:4}]
+      }, options:{plugins:{legend:{display:false}}, scales:{x:{ticks:{color:'#6b7280',font:{size:9}},grid:{color:'#1f2535'}},y:{ticks:{color:'#6b7280'},grid:{color:'#1f2535'}}}}
+    },
+    { id:'chartPrecios', type:'bar', data:{
+        labels:Object.keys(byPlatPrice),
+        datasets:[{data:Object.entries(byPlatPrice).map(([,v])=>Math.floor(v.reduce((a,b)=>a+b,0)/v.length/1_000_000)), backgroundColor:Object.keys(byPlatPrice).map(p=>COLORES[p]||'#888'), borderRadius:4}]
+      }, options:{plugins:{legend:{display:false}}, scales:{x:{ticks:{color:'#6b7280',font:{size:9}},grid:{color:'#1f2535'}},y:{ticks:{color:'#6b7280',callback:v=>'$'+v+'M'},grid:{color:'#1f2535'}}}}
+    }
+  ];
+
+  defs.forEach(def=>{
+    if(charts[def.id]) charts[def.id].destroy();
+    const ctx = document.getElementById(def.id).getContext('2d');
+    charts[def.id] = new Chart(ctx, {type:def.type, data:def.data, options:{...globalOpts,...def.options}});
+  });
+}
+
+function actualizarHistorico() {
+  if(!historico.length) return;
+  if(charts['chartHistorico']) charts['chartHistorico'].destroy();
+  const ctx = document.getElementById('chartHistorico').getContext('2d');
+  charts['chartHistorico'] = new Chart(ctx, {
+    type:'line',
+    data:{
+      labels: historico.map(h=>h.hora),
+      datasets:[{label:'Lotes', data:historico.map(h=>h.total), borderColor:'#f0c040', backgroundColor:'rgba(240,192,64,0.1)', tension:0.4, fill:true, pointBackgroundColor:'#f0c040'}]
+    },
+    options:{ responsive:true, maintainAspectRatio:true, animation:{duration:400}, plugins:{legend:{display:false}}, scales:{x:{ticks:{color:'#6b7280',font:{size:9}},grid:{color:'#1f2535'}},y:{ticks:{color:'#6b7280'},grid:{color:'#1f2535'}}}}
+  });
+}
+
+// ── MAPA SVG ──
+function actualizarMapa() {
+  const byCity = {};
+  todosLotes.forEach(l => {
+    if(l.ciudad) byCity[l.ciudad] = (byCity[l.ciudad]||0) + 1;
+  });
+
+  const svg = document.getElementById('mapaSvg');
+  const grupo = document.getElementById('puntosMapа') || svg.querySelector('#puntosMap');
+  if(!grupo) return;
+  grupo.innerHTML = '';
+
+  const tooltip = document.getElementById('mapaTooltip');
+  const mapaWrap = document.getElementById('mapaWrap');
+  const maxVal = Math.max(...Object.values(byCity), 1);
+
+  Object.entries(byCity).forEach(([ciudad, count]) => {
+    const pos = CIUDADES_SVG[ciudad];
+    if(!pos) return;
+    const radio = 4 + (count / maxVal) * 12;
+    const color = count > 20 ? '#f0c040' : count > 10 ? '#3b82f6' : '#10b981';
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','ciudad-punto');
+
+    const pulse = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    pulse.setAttribute('cx', pos.x);
+    pulse.setAttribute('cy', pos.y);
+    pulse.setAttribute('r', radio + 4);
+    pulse.setAttribute('fill', color);
+    pulse.setAttribute('opacity', '0.15');
+
+    const circle = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    circle.setAttribute('cx', pos.x);
+    circle.setAttribute('cy', pos.y);
+    circle.setAttribute('r', radio);
+    circle.setAttribute('fill', color);
+    circle.setAttribute('opacity', '0.85');
+
+    const text = document.createElementNS('http://www.w3.org/2000/svg','text');
+    text.setAttribute('x', pos.x);
+    text.setAttribute('y', pos.y - radio - 3);
+    text.setAttribute('text-anchor','middle');
+    text.setAttribute('font-size','7');
+    text.setAttribute('fill','#9ca3af');
+    text.setAttribute('font-family','monospace');
+    text.textContent = ciudad === 'Colombia' ? '' : ciudad;
+
+    g.appendChild(pulse);
+    g.appendChild(circle);
+    g.appendChild(text);
+
+    g.addEventListener('mouseenter', (e) => {
+      tooltip.textContent = `${ciudad}: ${count} lote${count>1?'s':''}`;
+      tooltip.classList.add('visible');
+    });
+    g.addEventListener('mousemove', (e) => {
+      const rect = mapaWrap.getBoundingClientRect();
+      tooltip.style.left = (e.clientX - rect.left + 10) + 'px';
+      tooltip.style.top = (e.clientY - rect.top - 30) + 'px';
+    });
+    g.addEventListener('mouseleave', () => {
+      tooltip.classList.remove('visible');
+    });
+
+    grupo.appendChild(g);
+  });
+}
+
+// ── SCATTER ──
+function actualizarScatter() {
+  const datos = todosLotes
+    .filter(l => l.precio_base > 0 && l.precio_mercado > 0)
+    .map(l => ({
+      x: Math.round(l.precio_base / 1_000_000),
+      y: Math.round(l.precio_mercado / 1_000_000),
+      label: l.titulo,
+      plataforma: l.plataforma,
+      alerta: l.alerta,
+    }));
+
+  if(!datos.length) return;
+
+  if(charts['chartScatter']) charts['chartScatter'].destroy();
+  const ctx = document.getElementById('chartScatter').getContext('2d');
+
+  // Línea de referencia y=x
+  const maxVal = Math.max(...datos.map(d=>Math.max(d.x,d.y)));
+
+  charts['chartScatter'] = new Chart(ctx, {
+    type:'scatter',
+    data:{
+      datasets:[
+        {
+          label:'Lotes',
+          data: datos,
+          backgroundColor: datos.map(d => d.alerta ? 'rgba(239,68,68,0.7)' : 'rgba(59,130,246,0.7)'),
+          pointRadius: 5,
+          pointHoverRadius: 8,
+        },
+        {
+          label:'Precio justo (referencia)',
+          data:[{x:0,y:0},{x:maxVal,y:maxVal}],
+          type:'line',
+          borderColor:'rgba(240,192,64,0.4)',
+          borderDash:[5,5],
+          pointRadius:0,
+          fill:false,
+        }
+      ]
+    },
+    options:{
+      responsive:true,
+      maintainAspectRatio:true,
+      animation:{duration:500},
+      plugins:{
+        legend:{labels:{color:'#6b7280',font:{size:10}}},
+        tooltip:{
+          callbacks:{
+            label: (ctx) => {
+              const d = ctx.raw;
+              if(d.label) return `${d.label?.slice(0,30)}... | Base: $${d.x}M | Mercado: $${d.y}M`;
+              return `Base: $${d.x}M | Mercado: $${d.y}M`;
+            }
+          }
+        }
+      },
+      scales:{
+        x:{title:{display:true,text:'Precio Base (M COP)',color:'#6b7280',font:{size:10}},ticks:{color:'#6b7280',callback:v=>'$'+v+'M'},grid:{color:'#1f2535'}},
+        y:{title:{display:true,text:'Precio Mercado (M COP)',color:'#6b7280',font:{size:10}},ticks:{color:'#6b7280',callback:v=>'$'+v+'M'},grid:{color:'#1f2535'}}
+      }
+    }
+  });
+}
+
+// ── ALERTAS ──
+function actualizarAlertas() {
+  const alertas = todosLotes.filter(l=>l.alerta);
+  const grid = document.getElementById('alertasGrid');
+  if(!alertas.length){ grid.innerHTML='<div class="empty-state" style="grid-column:1/-1">Sin alertas activas</div>'; return; }
+  grid.innerHTML = alertas.slice(0,6).map(l=>`
+    <div class="alerta-card">
+      <div class="alerta-tag">⚠ Precio bajo mercado</div>
+      <div class="alerta-titulo">${l.titulo}</div>
+      <div class="alerta-precio">${formatCOP(l.precio_base)}</div>
+      <div class="alerta-ciudad">📍 ${l.ciudad||'—'} · ${l.plataforma}</div>
+    </div>`).join('');
+}
+
+// ── FILTROS ──
+function lotesFiltrados() {
+  return todosLotes.filter(l=>{
+    const mp = filtroActivo==='todos' || l.plataforma===filtroActivo;
+    const mb = !busquedaActiva || l.titulo?.toLowerCase().includes(busquedaActiva) || l.ciudad?.toLowerCase().includes(busquedaActiva) || l.categoria?.toLowerCase().includes(busquedaActiva);
+    const mc = !categoriaActiva || l.categoria===categoriaActiva;
+    const mal = !alertaActiva || (alertaActiva==='si'?l.alerta:!l.alerta);
+    const mp2 = l.precio_base >= precioMin && l.precio_base <= precioMax;
+    return mp && mb && mc && mal && mp2;
+  }).sort((a,b)=>{
+    if(!ordenActivo) return 0;
+    const va = a[ordenActivo]||''; const vb = b[ordenActivo]||'';
+    return ordenAsc ? (va>vb?1:-1) : (va<vb?1:-1);
+  });
+}
+
+function filtrarFechas() {
+  fechaDesde = document.getElementById('fechaDesde').value || null;
+  fechaHasta = document.getElementById('fechaHasta').value || null;
+  paginaActual = 1;
+  renderTabla();
+}
+
+function renderTabla() {
+  const lotes = lotesFiltrados();
+  const total = lotes.length;
+  const inicio = (paginaActual-1)*POR_PAGINA;
+  const pagina = lotes.slice(inicio, inicio+POR_PAGINA);
+  const tbody = document.getElementById('tablaBody');
+
+  if(!pagina.length){ tbody.innerHTML='<tr><td colspan="8"><div class="empty-state">Sin resultados</div></td></tr>'; document.getElementById('paginacion').innerHTML=''; return; }
+
+  tbody.innerHTML = pagina.map(l=>`
+    <tr>
+      <td>${l.titulo||'—'}</td>
+      <td><span class="plat-badge ${BADGE_CLASS[l.plataforma]||''}">${l.plataforma||'—'}</span></td>
+      <td class="precio-cell">${formatCOP(l.precio_base)}</td>
+      <td>${l.ciudad||'—'}</td>
+      <td>${l.categoria||'—'}</td>
+      <td style="font-size:0.72rem;color:var(--muted)">${l.fecha_cierre||'—'}</td>
+      <td>${l.alerta?'<span class="alerta-pill">⚠ Alerta</span>':'—'}</td>
+      <td class="link-cell"><a href="${l.url||'#'}" target="_blank">Ver →</a></td>
+    </tr>`).join('');
+
+  const totalPags = Math.ceil(total/POR_PAGINA);
+  let pags = '';
+  for(let i=1;i<=totalPags;i++){
+    pags+=`<button class="pag-btn${i===paginaActual?' active':''}" onclick="irPagina(${i})">${i}</button>`;
+  }
+  document.getElementById('paginacion').innerHTML = `
+    <span class="pag-info">${inicio+1}-${Math.min(inicio+POR_PAGINA,total)} de ${total}</span>
+    ${pags}`;
+}
+
+function irPagina(n){ paginaActual=n; renderTabla(); window.scrollTo(0,0); }
+function filtrar(plat,btn){ filtroActivo=plat; document.querySelectorAll('.filtro-btn').forEach(b=>b.classList.remove('active')); btn.classList.add('active'); paginaActual=1; renderTabla(); }
+function buscar(val){ busquedaActiva=val.toLowerCase(); paginaActual=1; renderTabla(); }
+function filtrarCategoria(val){ categoriaActiva=val; paginaActual=1; renderTabla(); }
+function filtrarAlerta(val){ alertaActiva=val; paginaActual=1; renderTabla(); }
+function filtrarPrecios(){
+  precioMin = parseInt(document.getElementById('precioMin').value)||0;
+  precioMax = parseInt(document.getElementById('precioMax').value)||Infinity;
+  paginaActual=1; renderTabla();
+}
+function ordenar(col){ if(ordenActivo===col) ordenAsc=!ordenAsc; else{ordenActivo=col;ordenAsc=true;} renderTabla(); }
+
+// ── EXPORTAR ──
+function exportarCSV() {
+  const lotes = lotesFiltrados();
+  if(!lotes.length){ alert('No hay datos para exportar'); return; }
+  const headers = ['Título','Plataforma','Precio Base','Ciudad','Categoría','Fecha Cierre','Alerta','URL'];
+  const rows = lotes.map(l=>[
+    `"${l.titulo||''}"`, l.plataforma||'', l.precio_base||0,
+    l.ciudad||'', l.categoria||'', l.fecha_cierre||'',
+    l.alerta?'Sí':'No', l.url||''
+  ].join(','));
+  const csv = [headers.join(','), ...rows].join('\n');
+  const blob = new Blob(['\ufeff'+csv], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `indubid_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+  log(`CSV exportado — ${lotes.length} lotes`, 'ok');
+}
+
+function exportarExcel() {
+  const lotes = lotesFiltrados();
+  if(!lotes.length){ alert('No hay datos para exportar'); return; }
+  const headers = ['Título','Plataforma','Precio Base COP','Ciudad','Categoría','Fecha Cierre','Alerta','URL'];
+  const rows = lotes.map(l=>`<tr><td>${l.titulo||''}</td><td>${l.plataforma||''}</td><td>${l.precio_base||0}</td><td>${l.ciudad||''}</td><td>${l.categoria||''}</td><td>${l.fecha_cierre||''}</td><td>${l.alerta?'Sí':'No'}</td><td>${l.url||''}</td></tr>`).join('');
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></body></html>`;
+  const blob = new Blob([html], {type:'application/vnd.ms-excel;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `indubid_${new Date().toISOString().slice(0,10)}.xls`;
+  a.click();
+  log(`Excel exportado — ${lotes.length} lotes`, 'ok');
+}
+
+// ── INIT ──
+window.addEventListener('DOMContentLoaded', () => {
+  verificarNotificaciones();
+  iniciarWS();
+  // Cargar histórico desde MongoDB antes de cargar datos
+  fetch('/historico')
+    .then(r => r.json())
+    .then(data => {
+      if (Array.isArray(data) && data.length) {
+        historico = data.map(p => ({ hora: p.hora, total: p.total }));
+        actualizarHistorico();
+      }
+    })
+    .catch(() => {})
+    .finally(() => cargarDatos().catch(() => {}));
+});
+</script>
+
+<!-- ── CHAT IA ── -->
+<style>
+#chat-btn {
+  position: fixed; bottom: 28px; right: 28px; z-index: 1000;
+  width: 56px; height: 56px; border-radius: 50%; border: none; cursor: pointer;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  box-shadow: 0 4px 20px rgba(99,102,241,0.5);
+  font-size: 26px; display: flex; align-items: center; justify-content: center;
+  transition: transform .2s;
+}
+#chat-btn:hover { transform: scale(1.1); }
+#chat-btn { animation: pulse-ia 2s infinite; }
+@keyframes pulse-ia { 0%,100%{box-shadow:0 4px 20px rgba(99,102,241,0.5)} 50%{box-shadow:0 4px 35px rgba(139,92,246,0.9)} }
+#chat-panel {
+  position: fixed; bottom: 96px; right: 28px; z-index: 1000;
+  width: 360px; height: 500px; border-radius: 16px; overflow: hidden;
+  display: none; flex-direction: column;
+  background: #0f172a; border: 1px solid #1e293b;
+  box-shadow: 0 8px 40px rgba(0,0,0,0.6);
+}
+#chat-panel.open { display: flex; }
+#chat-header {
+  padding: 14px 18px; background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  display: flex; align-items: center; justify-content: space-between;
+  font-weight: 700; font-size: 15px; color: #fff;
+}
+#chat-header span { font-size: 12px; opacity: .8; }
+#chat-close { background: none; border: none; color: #fff; font-size: 20px; cursor: pointer; }
+#chat-messages {
+  flex: 1; overflow-y: auto; padding: 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+#chat-messages::-webkit-scrollbar { width: 4px; }
+#chat-messages::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+.msg { max-width: 85%; padding: 10px 13px; border-radius: 12px; font-size: 13px; line-height: 1.5; }
+.msg.user { align-self: flex-end; background: #6366f1; color: #fff; border-bottom-right-radius: 4px; }
+.msg.bot { align-self: flex-start; background: #1e293b; color: #e2e8f0; border-bottom-left-radius: 4px; }
+.msg.typing { color: #64748b; font-style: italic; }
+#chat-input-row {
+  padding: 12px; border-top: 1px solid #1e293b;
+  display: flex; gap: 8px;
+}
+#chat-input {
+  flex: 1; padding: 10px 13px; border-radius: 10px; border: 1px solid #334155;
+  background: #1e293b; color: #e2e8f0; font-size: 13px; outline: none;
+}
+#chat-input:focus { border-color: #6366f1; }
+#chat-send {
+  padding: 10px 16px; border-radius: 10px; border: none; cursor: pointer;
+  background: #6366f1; color: #fff; font-size: 18px;
+  transition: background .2s;
+}
+#chat-send:hover { background: #4f46e5; }
+#chat-send:disabled { background: #334155; cursor: not-allowed; }
+</style>
+
+<button id="chat-btn" onclick="toggleChat()" title="Asistente IA" style="position:fixed">🤖<span style="position:absolute;top:-6px;right:-6px;background:#ef4444;color:#fff;border-radius:50%;width:18px;height:18px;font-size:10px;display:flex;align-items:center;justify-content:center;font-weight:700;line-height:1">IA</span></button>
+
+<div id="chat-panel">
+  <div id="chat-header">
+    <div>🤖 Asistente InduBid <span>powered by Groq</span></div>
+    <button id="chat-close" onclick="toggleChat()">✕</button>
+  </div>
+  <div id="chat-messages">
+    <div class="msg bot">¡Hola! Soy tu asistente de subastas industriales. Puedo ayudarte a analizar lotes, encontrar oportunidades y responder preguntas sobre el mercado. ¿En qué te ayudo?</div>
+  </div>
+  <div id="chat-input-row">
+    <input id="chat-input" type="text" placeholder="Pregunta algo sobre los lotes..." onkeydown="if(event.key==='Enter') enviarChat()" />
+    <button id="chat-send" onclick="enviarChat()">➤</button>
+  </div>
+</div>
+
+<script>
+function toggleChat() {
+  document.getElementById('chat-panel').classList.toggle('open');
+  if (document.getElementById('chat-panel').classList.contains('open')) {
+    document.getElementById('chat-input').focus();
+  }
+}
+
+async function enviarChat() {
+  const input = document.getElementById('chat-input');
+  const msgs = document.getElementById('chat-messages');
+  const send = document.getElementById('chat-send');
+  const texto = input.value.trim();
+  if (!texto) return;
+
+  // Mensaje del usuario
+  msgs.innerHTML += `<div class="msg user">${texto}</div>`;
+  input.value = '';
+  send.disabled = true;
+
+  // Indicador de escritura
+  const typingId = 'typing-' + Date.now();
+  msgs.innerHTML += `<div class="msg typing" id="${typingId}">Analizando...</div>`;
+  msgs.scrollTop = msgs.scrollHeight;
+
+  try {
+    const res = await fetch('http://localhost:8000/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mensaje: texto })
+    });
+    const data = await res.json();
+    document.getElementById(typingId)?.remove();
+    const respuesta = data.respuesta || data.response || data.mensaje || JSON.stringify(data);
+    msgs.innerHTML += `<div class="msg bot">${respuesta}</div>`;
+  } catch (e) {
+    document.getElementById(typingId)?.remove();
+    msgs.innerHTML += `<div class="msg bot" style="color:#ef4444">❌ No se pudo conectar con el asistente. Verifica que el servidor esté corriendo.</div>`;
+  }
+
+  send.disabled = false;
+  msgs.scrollTop = msgs.scrollHeight;
+  input.focus();
+}
+</script>
+</body>
+</html>
